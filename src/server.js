@@ -1,9 +1,21 @@
 import 'dotenv/config';
 import express from 'express';
-import { ensureConnected, isBaileysReady, sendOtpText } from './baileys.js';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+  ensureConnected,
+  isBaileysReady,
+  sendOtpText,
+  initBot,
+  getPairingStatus,
+  requestPairingCode,
+} from './baileys.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const app = express();
 app.use(express.json());
+app.use(express.static(path.join(__dirname, '..', 'public')));
 
 const PORT = Number(process.env.PORT) || 4001;
 const BOT_SHARED_SECRET = process.env.BOT_SHARED_SECRET || '';
@@ -23,6 +35,25 @@ function requireSecret(req, res, next) {
 
 app.get('/health', (req, res) => {
   res.json({ ok: true, whatsappReady: isBaileysReady() });
+});
+
+app.get('/pair/status', (req, res) => {
+  res.json(getPairingStatus());
+});
+
+app.post('/pair/code', async (req, res) => {
+  const { phone } = req.body || {};
+
+  if (!phone) {
+    return res.status(400).json({ error: 'phone is required, digits only with country code, no leading +' });
+  }
+
+  try {
+    const code = await requestPairingCode(phone);
+    return res.json({ ok: true, code });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 });
 
 app.post('/send-otp', requireSecret, async (req, res) => {
@@ -46,6 +77,9 @@ app.post('/send-otp', requireSecret, async (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`NEXSHOP BOT listening on port ${PORT}`);
- 
-  ensureConnected().catch((err) => console.error('[WhatsApp/Baileys] Initial connect failed:', err));
+  console.log(`Pair via QR:  http://localhost:${PORT}/pair-qr.html`);
+  console.log(`Pair via code: http://localhost:${PORT}/pair-code.html`);
+
+  initBot().catch((err) => console.error('[WhatsApp/Baileys] Initial connect failed:', err));
+  ensureConnected().catch(() => {});
 });
