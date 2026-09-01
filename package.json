@@ -1,0 +1,22 @@
+{
+  "name": "nexshop-whatsapp-otp-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone WhatsApp OTP sender (Baileys) for NEXSHOP. Runs separately from the main API — exposes one internal endpoint the API calls to deliver an OTP over WhatsApp.",
+  "main": "src/server.js",
+  "scripts": {
+    "dev": "node src/server.js",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.9",
+    "qrcode-terminal": "^0.12.0",
+    "pino": "^9.4.0",
+    "express": "^4.19.2",
+    "dotenv": "^16.4.5"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
