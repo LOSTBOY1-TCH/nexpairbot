@@ -1,15 +1,16 @@
 import fs from 'fs';
-import baileys from '@whiskeysockets/baileys';
+import * as baileys from '@whiskeysockets/baileys';
 import P from 'pino';
 import { handleParticipantsUpdate, handleCommand } from './welcome.js';
 
-const {
-  makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  Browsers,
-} = baileys;
+// Works with both CJS (6.x) and ESM (7.x) builds of Baileys
+const pick = (name) => baileys[name] ?? baileys.default?.[name];
+const makeWASocket =
+  typeof baileys.default === 'function' ? baileys.default : pick('makeWASocket');
+const useMultiFileAuthState = pick('useMultiFileAuthState');
+const DisconnectReason = pick('DisconnectReason');
+const fetchLatestBaileysVersion = pick('fetchLatestBaileysVersion');
+const Browsers = pick('Browsers');
 
 const SESSION_DIR = process.env.WHATSAPP_SESSION_DIR || './baileys_auth';
 const OTP_EXPIRY_MINUTES = Number(process.env.OTP_EXPIRY_MINUTES) || 10;
