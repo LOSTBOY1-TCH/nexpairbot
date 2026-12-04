@@ -1,16 +1,16 @@
 import fs from 'fs';
-import * as baileys from '@whiskeysockets/baileys';
+import baileys from '@whiskeysockets/baileys';
 import P from 'pino';
 import { handleParticipantsUpdate, handleCommand } from './welcome.js';
+import { optOut, optIn } from './optout.js';
 
-// Works with both CJS (6.x) and ESM (7.x) builds of Baileys
-const pick = (name) => baileys[name] ?? baileys.default?.[name];
-const makeWASocket =
-  typeof baileys.default === 'function' ? baileys.default : pick('makeWASocket');
-const useMultiFileAuthState = pick('useMultiFileAuthState');
-const DisconnectReason = pick('DisconnectReason');
-const fetchLatestBaileysVersion = pick('fetchLatestBaileysVersion');
-const Browsers = pick('Browsers');
+const {
+  makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  Browsers,
+} = baileys;
 
 const SESSION_DIR = process.env.WHATSAPP_SESSION_DIR || './baileys_auth';
 const OTP_EXPIRY_MINUTES = Number(process.env.OTP_EXPIRY_MINUTES) || 10;
@@ -65,6 +65,31 @@ function teardownSocket() {
       old.ev.removeAllListeners();
       old.ws?.close();
     } catch {}
+  }
+}
+
+function dmText(msg) {
+  const m = msg.message;
+  if (!m) return '';
+  return (m.conversation || m.extendedTextMessage?.text || '').trim();
+}
+
+async function handleOptOut(socket, msg) {
+  if (msg.key.fromMe) return;
+  const jid = msg.key.remoteJid || '';
+  if (jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
+  const text = dmText(msg);
+  const stop = /^(stop|unsubscribe|opt[\s-]?out)$/i.test(text);
+  const start = /^(start|subscribe|opt[\s-]?in)$/i.test(text);
+  if (!stop && !start) return;
+  const real = msg.key.remoteJidAlt || msg.key.senderPn || jid;
+  const number = real.split('@')[0].split(':')[0];
+  if (stop) {
+    optOut(number);
+    await socket.sendMessage(jid, { text: "You've been unsubscribed from NexShop WhatsApp updates. Reply START anytime to subscribe again." });
+  } else {
+    optIn(number);
+    await socket.sendMessage(jid, { text: "You're subscribed to NexShop WhatsApp updates again. Reply STOP anytime to unsubscribe." });
   }
 }
 
@@ -158,6 +183,7 @@ async function createSocket() {
     for (const msg of messages) {
       const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0);
       if (ts && ts < startedAt - 30) continue;
+      handleOptOut(socket, msg).catch(() => {});
       handleCommand(socket, msg, OWNER_NUMBER).catch((err) =>
         console.error('[command] handler error:', err.message)
       );
@@ -247,6 +273,19 @@ export async function requestPairingCode(rawPhone) {
     await resetPairing().catch(() => {});
     throw new Error('Could not get a pairing code, try again');
   }
+}
+
+export async function sendText({ to, text }) {
+  const client = await ensureConnected();
+  const plain = `${String(to).replace(/[^\d]/g, '')}@s.whatsapp.net`;
+  let jid = plain;
+  try {
+    const [found] = await client.onWhatsApp(plain);
+    if (found && found.exists === false) return { notOnWhatsapp: true };
+    if (found?.jid) jid = found.jid;
+  } catch {}
+  await client.sendMessage(jid, { text });
+  return { ok: true };
 }
 
 export async function sendOtpText({ to, code }) {
