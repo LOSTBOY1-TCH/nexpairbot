@@ -9,6 +9,7 @@ import {
   initBot,
   getPairingStatus,
   requestPairingCode,
+  resetPairing,
 } from './baileys.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +39,7 @@ app.get('/health', (req, res) => {
 });
 
 app.get('/pair/status', (req, res) => {
+  initBot().catch(() => {});
   res.json(getPairingStatus());
 });
 
@@ -53,6 +55,15 @@ app.post('/pair/code', async (req, res) => {
     return res.json({ ok: true, code });
   } catch (err) {
     return res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/pair/reset', requireSecret, async (req, res) => {
+  try {
+    await resetPairing();
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 
