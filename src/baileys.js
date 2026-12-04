@@ -1,16 +1,30 @@
-import { makeWASocket, useMultiFileAuthState, DisconnectReason } from '@whiskeysockets/baileys';
+import fs from 'fs';
+import baileys from '@whiskeysockets/baileys';
 import P from 'pino';
+import { handleParticipantsUpdate, handleCommand } from './welcome.js';
+
+const {
+  makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  Browsers,
+} = baileys;
 
 const SESSION_DIR = process.env.WHATSAPP_SESSION_DIR || './baileys_auth';
 const OTP_EXPIRY_MINUTES = Number(process.env.OTP_EXPIRY_MINUTES) || 10;
+const OWNER_NUMBER = String(process.env.OWNER_NUMBER || '').replace(/[^\d]/g, '');
 
 let sock = null;
 let authState = null;
-let saveCreds = null;
 let latestQr = null;
 let isReady = false;
 let initPromise = null;
 let openWaiters = [];
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+let socketReadyForPairing = null;
+let startedAt = 0;
 
 function resolveOpenWaiters() {
   openWaiters.forEach((w) => w.resolve(sock));
@@ -22,60 +36,143 @@ function rejectOpenWaiters(err) {
   openWaiters = [];
 }
 
-async function createSocket() {
-  const { state, saveCreds: persist } = await useMultiFileAuthState(SESSION_DIR);
-  authState = state;
-  saveCreds = persist;
+function wipeSession() {
+  try {
+    fs.rmSync(SESSION_DIR, { recursive: true, force: true });
+  } catch {}
+}
 
-  sock = makeWASocket({
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  reconnectAttempts += 1;
+  const delay = Math.min(1500 * reconnectAttempts, 15000);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    initBot().catch(() => {});
+  }, delay);
+}
+
+function teardownSocket() {
+  const old = sock;
+  sock = null;
+  initPromise = null;
+  socketReadyForPairing = null;
+  latestQr = null;
+  isReady = false;
+  if (old) {
+    try {
+      old.ev.removeAllListeners();
+      old.ws?.close();
+    } catch {}
+  }
+}
+
+async function createSocket() {
+  const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
+  authState = state;
+
+  let version;
+  try {
+    ({ version } = await fetchLatestBaileysVersion());
+  } catch {}
+
+  startedAt = Math.floor(Date.now() / 1000);
+
+  const socket = makeWASocket({
     auth: state,
+    version,
+    browser: Browsers.ubuntu('Chrome'),
     logger: P({ level: 'silent' }),
     printQRInTerminal: false,
     syncFullHistory: false,
     markOnlineOnConnect: false,
     generateHighQualityLinkPreview: false,
     shouldSyncHistoryMessage: () => false,
+    connectTimeoutMs: 60_000,
+    keepAliveIntervalMs: 25_000,
+    retryRequestDelayMs: 500,
   });
+  sock = socket;
 
-  sock.ev.on('creds.update', saveCreds);
+  let markReady;
+  socketReadyForPairing = new Promise((r) => (markReady = r));
 
-  sock.ev.on('connection.update', (update) => {
+  socket.ev.on('creds.update', saveCreds);
+
+  socket.ev.on('connection.update', (update) => {
+    if (socket !== sock) return;
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
       latestQr = qr;
+      markReady();
+    }
+
+    if (connection === 'connecting') {
+      setTimeout(markReady, 3000);
     }
 
     if (connection === 'open') {
       isReady = true;
       latestQr = null;
+      reconnectAttempts = 0;
+      markReady();
       resolveOpenWaiters();
     }
 
     if (connection === 'close') {
-      isReady = false;
       const statusCode = lastDisconnect?.error?.output?.statusCode;
-      const loggedOut = statusCode === DisconnectReason.loggedOut;
+      const loggedOut =
+        statusCode === DisconnectReason.loggedOut ||
+        statusCode === DisconnectReason.badSession ||
+        statusCode === 403;
+
+      teardownSocket();
 
       if (loggedOut) {
-        latestQr = null;
         rejectOpenWaiters(new Error('Logged out — pair again to relink'));
-        sock = null;
-        initPromise = null;
+        wipeSession();
+        reconnectAttempts = 0;
+        setTimeout(() => initBot().catch(() => {}), 1000);
       } else {
         rejectOpenWaiters(new Error('Connection closed, reconnecting'));
-        sock = null;
-        initPromise = null;
-        initBot().catch(() => {});
+        const instant = statusCode === DisconnectReason.restartRequired;
+        if (instant) {
+          setTimeout(() => initBot().catch(() => {}), 300);
+        } else {
+          scheduleReconnect();
+        }
       }
     }
   });
 
-  return sock;
+  socket.ev.on('group-participants.update', (update) => {
+    handleParticipantsUpdate(socket, update).catch((err) =>
+      console.error('[welcome] handler error:', err.message)
+    );
+  });
+
+  socket.ev.on('messages.upsert', ({ messages, type }) => {
+    if (type !== 'notify' && type !== 'append') return;
+    for (const msg of messages) {
+      const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0);
+      if (ts && ts < startedAt - 30) continue;
+      handleCommand(socket, msg, OWNER_NUMBER).catch((err) =>
+        console.error('[command] handler error:', err.message)
+      );
+    }
+  });
+
+  return socket;
 }
 
 export function initBot() {
-  if (!initPromise) initPromise = createSocket();
+  if (!initPromise) {
+    initPromise = createSocket().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
   return initPromise;
 }
 
@@ -83,11 +180,11 @@ export function ensureConnected() {
   if (isReady && sock) return Promise.resolve(sock);
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
-      openWaiters = openWaiters.filter((w) => w.resolve !== resolve);
+      openWaiters = openWaiters.filter((w) => w.resolve !== wrapped.resolve);
       reject(new Error('WhatsApp/Baileys connection timed out'));
     }, 60_000);
 
-    openWaiters.push({
+    const wrapped = {
       resolve: (s) => {
         clearTimeout(timeout);
         resolve(s);
@@ -96,7 +193,8 @@ export function ensureConnected() {
         clearTimeout(timeout);
         reject(err);
       },
-    });
+    };
+    openWaiters.push(wrapped);
 
     initBot().catch((err) => {
       clearTimeout(timeout);
@@ -113,18 +211,41 @@ export function getPairingStatus() {
   return { ready: isReady, qr: latestQr };
 }
 
+export async function resetPairing() {
+  teardownSocket();
+  rejectOpenWaiters(new Error('Session reset'));
+  wipeSession();
+  reconnectAttempts = 0;
+  await initBot();
+}
+
 export async function requestPairingCode(rawPhone) {
   const phone = String(rawPhone || '').replace(/[^\d]/g, '');
   if (!phone || phone.length < 7) {
     throw new Error('phone must be digits only with country code, no leading +');
   }
 
-  if (!sock) await initBot();
   if (isReady) throw new Error('Already linked to WhatsApp');
-  if (authState?.creds?.registered) throw new Error('Already registered — delete the session folder to re-pair');
 
-  const code = await sock.requestPairingCode(phone);
-  return code;
+  if (!sock) await initBot();
+
+  if (authState?.creds?.registered) {
+    await resetPairing();
+  }
+
+  await Promise.race([
+    socketReadyForPairing,
+    new Promise((r) => setTimeout(r, 20_000)),
+  ]);
+
+  if (!sock) throw new Error('Socket not ready, try again in a few seconds');
+
+  try {
+    return await sock.requestPairingCode(phone);
+  } catch (err) {
+    await resetPairing().catch(() => {});
+    throw new Error('Could not get a pairing code, try again');
+  }
 }
 
 export async function sendOtpText({ to, code }) {
