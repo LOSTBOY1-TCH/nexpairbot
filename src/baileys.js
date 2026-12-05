@@ -18,6 +18,7 @@ const makeWASocket =
 const useMultiFileAuthState = pick('useMultiFileAuthState');
 const DisconnectReason = pick('DisconnectReason');
 const fetchLatestBaileysVersion = pick('fetchLatestBaileysVersion');
+const fetchLatestWaWebVersion = pick('fetchLatestWaWebVersion');
 const Browsers = pick('Browsers');
 
 if (typeof useMultiFileAuthState !== 'function' || typeof makeWASocket !== 'function') {
@@ -39,6 +40,24 @@ let reconnectTimer = null;
 let reconnectAttempts = 0;
 let socketReadyForPairing = null;
 let startedAt = 0;
+let cachedVersion = null;
+let cachedVersionAt = 0;
+
+async function resolveVersion() {
+  if (cachedVersion && Date.now() - cachedVersionAt < 10 * 60 * 1000) return cachedVersion;
+  for (const fn of [fetchLatestWaWebVersion, fetchLatestBaileysVersion]) {
+    if (typeof fn !== 'function') continue;
+    try {
+      const r = await fn();
+      if (Array.isArray(r?.version) && r.isLatest !== false) {
+        cachedVersion = r.version;
+        cachedVersionAt = Date.now();
+        return cachedVersion;
+      }
+    } catch {}
+  }
+  return null;
+}
 
 function resolveOpenWaiters() {
   openWaiters.forEach((w) => w.resolve(sock));
@@ -111,11 +130,8 @@ async function createSocket() {
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
   authState = state;
 
-  let version = null;
-  try {
-    const latest = await fetchLatestBaileysVersion();
-    if (Array.isArray(latest?.version)) version = latest.version;
-  } catch {}
+  const version = await resolveVersion();
+  console.log('[baileys] using version:', version ? version.join('.') : 'bundled default');
 
   startedAt = Math.floor(Date.now() / 1000);
 
