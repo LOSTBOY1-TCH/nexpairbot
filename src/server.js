@@ -42,6 +42,7 @@ app.get('/health', (req, res) => {
 
 app.get('/pair/status', (req, res) => {
   initBot().catch(() => {});
+  res.set('Cache-Control', 'no-store');
   res.json(getPairingStatus());
 });
 
