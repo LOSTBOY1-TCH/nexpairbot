@@ -1,6 +1,7 @@
 import fs from 'fs';
 import * as baileysNs from '@whiskeysockets/baileys';
 import P from 'pino';
+import QRCode from 'qrcode';
 import { handleParticipantsUpdate, handleCommand } from './welcome.js';
 import { optOut, optIn } from './optout.js';
 
@@ -30,6 +31,7 @@ const OWNER_NUMBER = String(process.env.OWNER_NUMBER || '').replace(/[^\d]/g, ''
 let sock = null;
 let authState = null;
 let latestQr = null;
+let latestQrImage = null;
 let isReady = false;
 let initPromise = null;
 let openWaiters = [];
@@ -70,6 +72,7 @@ function teardownSocket() {
   initPromise = null;
   socketReadyForPairing = null;
   latestQr = null;
+  latestQrImage = null;
   isReady = false;
   if (old) {
     try {
@@ -108,16 +111,16 @@ async function createSocket() {
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
   authState = state;
 
-  let version;
+  let version = null;
   try {
-    ({ version } = await fetchLatestBaileysVersion());
+    const latest = await fetchLatestBaileysVersion();
+    if (Array.isArray(latest?.version)) version = latest.version;
   } catch {}
 
   startedAt = Math.floor(Date.now() / 1000);
 
-  const socket = makeWASocket({
+  const socketConfig = {
     auth: state,
-    version,
     browser: Browsers.ubuntu('Chrome'),
     logger: P({ level: 'silent' }),
     printQRInTerminal: false,
@@ -128,7 +131,10 @@ async function createSocket() {
     connectTimeoutMs: 60_000,
     keepAliveIntervalMs: 25_000,
     retryRequestDelayMs: 500,
-  });
+  };
+  if (version) socketConfig.version = version;
+
+  const socket = makeWASocket(socketConfig);
   sock = socket;
 
   let markReady;
@@ -142,16 +148,20 @@ async function createSocket() {
 
     if (qr) {
       latestQr = qr;
+      latestQrImage = null;
+      QRCode.toDataURL(qr, { width: 520, margin: 2, errorCorrectionLevel: 'L' })
+        .then((url) => {
+          if (latestQr === qr) latestQrImage = url;
+        })
+        .catch((err) => console.error('[qr] render failed:', err.message));
       markReady();
     }
 
-    if (connection === 'connecting') {
-      setTimeout(markReady, 3000);
-    }
-
     if (connection === 'open') {
+      console.log('[baileys] connected');
       isReady = true;
       latestQr = null;
+      latestQrImage = null;
       reconnectAttempts = 0;
       markReady();
       resolveOpenWaiters();
@@ -159,6 +169,7 @@ async function createSocket() {
 
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
+      console.log('[baileys] closed, status:', statusCode, lastDisconnect?.error?.message || '');
       const loggedOut =
         statusCode === DisconnectReason.loggedOut ||
         statusCode === DisconnectReason.badSession ||
@@ -246,7 +257,7 @@ export function isBaileysReady() {
 }
 
 export function getPairingStatus() {
-  return { ready: isReady, qr: latestQr };
+  return { ready: isReady, qr: latestQr, qrImage: latestQrImage };
 }
 
 export async function resetPairing() {
@@ -273,17 +284,24 @@ export async function requestPairingCode(rawPhone) {
 
   await Promise.race([
     socketReadyForPairing,
-    new Promise((r) => setTimeout(r, 20_000)),
+    new Promise((r) => setTimeout(r, 25_000)),
   ]);
 
-  if (!sock) throw new Error('Socket not ready, try again in a few seconds');
-
-  try {
-    return await sock.requestPairingCode(phone);
-  } catch (err) {
-    await resetPairing().catch(() => {});
-    throw new Error('Could not get a pairing code, try again');
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (!sock) break;
+    try {
+      const raw = await sock.requestPairingCode(phone);
+      return raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
+    } catch (err) {
+      lastErr = err;
+      console.error('[pair] requestPairingCode failed:', err.message);
+      await new Promise((r) => setTimeout(r, 1500));
+    }
   }
+
+  await resetPairing().catch(() => {});
+  throw new Error(lastErr ? 'Could not get a pairing code, try again' : 'Socket not ready, try again in a few seconds');
 }
 
 export async function sendText({ to, text }) {
