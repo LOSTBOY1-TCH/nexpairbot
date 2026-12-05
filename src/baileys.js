@@ -1,16 +1,27 @@
 import fs from 'fs';
-import baileys from '@whiskeysockets/baileys';
+import * as baileysNs from '@whiskeysockets/baileys';
 import P from 'pino';
 import { handleParticipantsUpdate, handleCommand } from './welcome.js';
 import { optOut, optIn } from './optout.js';
 
-const {
-  makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  Browsers,
-} = baileys;
+const candidates = [baileysNs, baileysNs.default, baileysNs.default?.default].filter(Boolean);
+const pick = (key) => {
+  for (const c of candidates) if (c[key] !== undefined) return c[key];
+  return undefined;
+};
+
+const makeWASocket =
+  pick('makeWASocket') ||
+  (typeof baileysNs.default === 'function' ? baileysNs.default : undefined) ||
+  (typeof baileysNs.default?.default === 'function' ? baileysNs.default.default : undefined);
+const useMultiFileAuthState = pick('useMultiFileAuthState');
+const DisconnectReason = pick('DisconnectReason');
+const fetchLatestBaileysVersion = pick('fetchLatestBaileysVersion');
+const Browsers = pick('Browsers');
+
+if (typeof useMultiFileAuthState !== 'function' || typeof makeWASocket !== 'function') {
+  throw new Error('Baileys exports not found, run: npm i @whiskeysockets/baileys@6.7.9 --save-exact');
+}
 
 const SESSION_DIR = process.env.WHATSAPP_SESSION_DIR || './baileys_auth';
 const OTP_EXPIRY_MINUTES = Number(process.env.OTP_EXPIRY_MINUTES) || 10;
