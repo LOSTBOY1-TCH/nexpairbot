@@ -4,7 +4,6 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>NEXSHOP — Pair via QR</title>
-<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -48,9 +47,10 @@
     justify-content: center;
     overflow: hidden;
   }
-  .qr-box canvas {
-    width: 100% !important;
-    height: 100% !important;
+  .qr-box img {
+    width: 100%;
+    height: 100%;
+    display: none;
   }
   .status {
     font-size: 13px;
@@ -83,7 +83,7 @@
     <h1>NEXSHOP WhatsApp Bot</h1>
     <p class="sub">Scan this code to link your device</p>
     <div class="qr-box" id="qrBox">
-      <canvas id="qrCanvas"></canvas>
+      <img id="qrImg" alt="WhatsApp pairing QR" />
     </div>
     <div class="status waiting" id="statusText">Waiting for QR…</div>
     <ol class="steps">
@@ -96,7 +96,7 @@
   </div>
 
 <script>
-  const qrCanvas = document.getElementById('qrCanvas');
+  const qrImg = document.getElementById('qrImg');
   const statusText = document.getElementById('statusText');
   let lastQr = null;
   let stopped = false;
@@ -109,28 +109,32 @@
   async function poll() {
     if (stopped) return;
     try {
-      const res = await fetch('/pair/status');
+      const res = await fetch('/pair/status', { cache: 'no-store' });
       const data = await res.json();
 
       if (data.ready) {
+        qrImg.style.display = 'none';
         setStatus('Linked! You can close this page.', 'linked');
         stopped = true;
         return;
       }
 
-      if (data.qr && data.qr !== lastQr) {
-        lastQr = data.qr;
-        QRCode.toCanvas(qrCanvas, data.qr, { width: 260, margin: 1 }, (err) => {
-          if (err) console.error(err);
-        });
+      if (data.qrImage) {
+        if (data.qr !== lastQr) {
+          lastQr = data.qr;
+          qrImg.src = data.qrImage;
+        }
+        qrImg.style.display = 'block';
         setStatus('Scan with WhatsApp', 'waiting');
-      } else if (!data.qr) {
+      } else {
+        lastQr = null;
+        qrImg.style.display = 'none';
         setStatus('Waiting for QR…', 'waiting');
       }
     } catch (err) {
       setStatus('Connection error, retrying…', 'error');
     }
-    setTimeout(poll, 2500);
+    setTimeout(poll, 1500);
   }
 
   poll();
